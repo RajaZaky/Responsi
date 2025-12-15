@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Farm Interactive - Texture Force Fix</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Segoe UI', sans-serif; }
+        
+        #about-modal {
+            display: none; position: fixed; top: 50%; left: 50%;
+            transform: translate(-50%, -50%); width: 300px; padding: 20px;
+            background-color: #8B4513; color: #FFF8DC;
+            border: 4px solid #DEB887; border-radius: 15px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+            text-align: center; z-index: 100;
+        }
+        #close-btn {
+            background: #cd5c5c; color: white; border: none;
+            padding: 8px 15px; border-radius: 5px; cursor: pointer; margin-top: 15px; font-weight: bold;
+        }
+        #close-btn:hover { background: #ff0000; }
+
+        #hint {
+            position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%);
+            background: rgba(0,0,0,0.5); color: white; padding: 8px 15px; border-radius: 20px;
+            pointer-events: none; user-select: none;
+        }
+    </style>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="about-modal">
+        <h2>Raja</h2>
+        <p>Ganteng dan jago banget</p>
+        <button id="close-btn">Tutup</button>
+    </div>
+
+    <div id="hint">Klik Sapi untuk info</div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+        // 1. SETUP
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB); 
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 5, 12); 
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.outputColorSpace = THREE.SRGBColorSpace; // PENTING: Biar warna tidak pucat
+        document.body.appendChild(renderer.domElement);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+
+        // 2. LIGHTING
+        const ambientLight = new THREE.AmbientLight(0xffffff, 2.5); 
+        scene.add(ambientLight);
+        const dirLight = new THREE.DirectionalLight(0xffffff, 2.0);
+        dirLight.position.set(5, 10, 7);
+        scene.add(dirLight);
+
+        // 3. VARIABLES
+        let cowObject = null; 
+        let baseScale = new THREE.Vector3(1, 1, 1); 
+
+        // ==========================================
+        // TEKNIK PAKSA TEXTURE (MANUAL LOAD)
+        // ==========================================
+        const textureLoader = new THREE.TextureLoader();
+        
+        // Pastikan nama file sama persis (Besar kecil huruf) dengan yang di folder
+        const farmTexture = textureLoader.load('public/models/Palette.png');
+        
+        // Settingan Wajib buat Low Poly biar warnanya tajem (gak blur)
+        farmTexture.flipY = false; 
+        farmTexture.colorSpace = THREE.SRGBColorSpace;
+        farmTexture.magFilter = THREE.NearestFilter; // Biar pixel art/palette-nya tegas
+        farmTexture.minFilter = THREE.NearestFilter;
+
+        // 4. LOAD MODEL
+        const loader = new GLTFLoader();
+        
+        loader.load('public/models/farm.gltf', (gltf) => {
+            const model = gltf.scene;
+            
+            // --- BAGIAN INI YANG MEMPERBAIKI WARNA ---
+            // Kita paksa setiap inci model memakai texture yang sudah kita load manual
+            model.traverse((child) => {
+                if (child.isMesh) {
+                    // Paksa tempel texture
+                    child.material.map = farmTexture;
+                    child.material.needsUpdate = true; 
+
+                    // Cek Sapi sekalian
+                    if (child.name.includes("Bubble") || child.name.includes("cow") || child.name === "Bubble Chat") {
+                        console.log("Sapi Ditemukan:", child.name);
+                        cowObject = child;
+                        baseScale.copy(cowObject.scale); 
+                    }
+                }
+            });
+
+            model.scale.set(0.5, 0.5, 0.5); 
+            model.position.y = -2; 
+            scene.add(model);
+            console.log("Model Loaded & Texture Applied Forcefully");
+
+        }, undefined, (error) => console.error(error));
+
+        // 5. INTERAKSI
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2();
+        const modal = document.getElementById('about-modal');
+        const closeBtn = document.getElementById('close-btn');
+
+        closeBtn.addEventListener('click', () => modal.style.display = 'none');
+
+        window.addEventListener('mousemove', (event) => {
+            mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+        });
+
+        window.addEventListener('click', () => {
+            if (isHoveringCow) modal.style.display = 'block';
+        });
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        let isHoveringCow = false;
+
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+
+            if (cowObject) {
+                raycaster.setFromCamera(mouse, camera);
+                const intersects = raycaster.intersectObject(cowObject);
+
+                if (intersects.length > 0) {
+                    isHoveringCow = true;
+                    document.body.style.cursor = 'pointer';
+                    const targetScale = baseScale.clone().multiplyScalar(1.5);
+                    cowObject.scale.lerp(targetScale, 0.1);
+                } else {
+                    isHoveringCow = false;
+                    document.body.style.cursor = 'default';
+                    cowObject.scale.lerp(baseScale, 0.1); 
+                }
+            }
+            renderer.render(scene, camera);
+        }
+        animate();
+    </script>
+</body>
+</html>
