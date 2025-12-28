@@ -1,109 +1,305 @@
 import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
-import { OrbitControls } from 'https://unpkg.com/three@0.160.0/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'https://unpkg.com/three@0.160.0/examples/jsm/loaders/GLTFLoader.js';
 
-// 1. SETUP WAJIB
+// =========================================
+// 1. SETUP ENGINE & SCENE
+// =========================================
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x87CEEB); // Warna langit biru muda
+scene.background = new THREE.Color(0x87CEEB); 
+scene.fog = new THREE.Fog(0x87CEEB, 2, 20); // Kabut lebih dekat biar dramatis
 
 const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
-camera.position.set(8, 5, 8); // Posisi awal kamera
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = true; // Biar ada bayangan
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
 document.body.appendChild(renderer.domElement);
 
-// 2. CONTROLS
-const controls = new OrbitControls(camera, renderer.domElement);
-controls.enableRotate = true; // Ubah ke true dulu biar bisa ngecek sekeliling
-controls.enablePan = true;
-controls.enableZoom = true;
+// =========================================
+// 2. LIGHTING
+// =========================================
+const ambientLight = new THREE.AmbientLight(0xffffff, 1.2); 
+scene.add(ambientLight);
 
-// 3. LIGHT
-scene.add(new THREE.AmbientLight(0xffffff, 0.7));
-const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+const dirLight = new THREE.DirectionalLight(0xffffff, 2.5);
 dirLight.position.set(5, 10, 5);
+dirLight.castShadow = true;
+dirLight.shadow.mapSize.width = 2048;
+dirLight.shadow.mapSize.height = 2048;
 scene.add(dirLight);
 
-// 4. LOADER & VARIABLES
-const loader = new GLTFLoader();
-let mixer;
-let cow, bubble;
-let clock = new THREE.Clock();
+// =========================================
+// 3. GAME VARIABLES
+// =========================================
+let playerCow = null;
+let isPopupOpen = false; // Supaya sapi gak jalan pas baca
+const keys = { w: false, a: false, s: false, d: false, shift: false };
 
-// Sesuaikan path ini. Coba hilangkan 'public/' jika pakai Vite
-loader.load('public/models/farm.glb', (gltf) => {
-    console.log("Model Loaded!", gltf); // Cek console apakah loaded
-    scene.add(gltf.scene);
+const interactMsg = document.getElementById('interact-msg');
+const infoModal = document.getElementById('info-modal');
+const closeBtn = document.getElementById('close-btn');
 
-    // Cek nama objek di console browser untuk memastikan nama 'cow_main' benar
-    // gltf.scene.traverse((child) => { console.log(child.name); }); 
-
-    cow = gltf.scene.getObjectByName('cow_main');
-    bubble = gltf.scene.getObjectByName('bubble_chat');
-
-    mixer = new THREE.AnimationMixer(gltf.scene);
-
-    // Pastikan nama animasi juga benar (case sensitive)
-    const cowAnim = THREE.AnimationClip.findByName(gltf.animations, 'cow_idle');
-    const bubbleAnim = THREE.AnimationClip.findByName(gltf.animations, 'bubble_float');
-
-    if (cowAnim) {
-        mixer.clipAction(cowAnim).play();
-    } else {
-        console.warn("Animasi cow_idle tidak ditemukan");
-    }
-    
-    if (bubbleAnim) mixer.clipAction(bubbleAnim).play();
-
-}, undefined, (error) => {
-    console.error("Error loading model:", error); // Ini akan memberitahu kenapa gagal load
-});
-
-// 5. RAYCASTER
+// === RAYCASTING UNTUK BUBBLE CLICK ===
 const raycaster = new THREE.Raycaster();
 const mouse = new THREE.Vector2();
+let bubbleObjects = {}; // Objek bubble yang bisa diklik
+let model3D = null; // Simpan reference ke model
 
-window.addEventListener('click', (e) => {
-    mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
-    mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+function navigateToPage(pageName) {
+    const overlay = document.getElementById('overlay');
+    const navItems = document.querySelectorAll('.nav-item');
+    
+    // Buka overlay
+    overlay?.classList.add('active');
+    
+    // Trigger click nav item
+    navItems.forEach(btn => {
+        if (btn.dataset.page === pageName) {
+            btn.click();
+        }
+    });
+}
 
-    raycaster.setFromCamera(mouse, camera);
-    if (!cow) return;
+// Logic Tutup Tombol
+closeBtn.addEventListener('click', () => {
+    infoModal.style.display = 'none';
+    isPopupOpen = false;
+});
 
-    // recursive: true biar kena anak-anak objectnya juga
-    const hits = raycaster.intersectObject(cow, true); 
+// --- CONFIG FIRST PERSON ---
+const eyeHeight = 1.0;  // Tinggi mata dari tanah (sesuaikan kalau kependekan)
+const lookAheadDist = 10; // Seberapa jauh pandangan ke depan
 
-    if (hits.length > 0) {
-        zoomToCow();
+window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if (keys.hasOwnProperty(k) || k === 'shift') keys[k] = true;
+
+    // --- TAMBAHAN BARU: TOMBOL ENTER ---
+    if (e.key === 'Enter' && interactMsg.style.display === 'block') {
+        infoModal.style.display = 'block';
+        isPopupOpen = true; // Kunci pergerakan
+        interactMsg.style.display = 'none';
+    }
+    
+    // --- TOMBOL ESC ---
+    if (e.key === 'Escape' && infoModal.style.display === 'block') {
+        infoModal.style.display = 'none';
+        isPopupOpen = false;
     }
 });
 
-function zoomToCow() {
-    if(!cow) return;
-    const target = cow.position.clone();
-    const camTarget = target.clone().add(new THREE.Vector3(3, 3, 3)); // Sedikit dijauhkan
+window.addEventListener('keyup', (e) => {
+    const k = e.key.toLowerCase();
+    if (keys.hasOwnProperty(k) || k === 'shift') keys[k] = false;
+});
 
-    // Simple lerp manual (karena lerp native camera butuh loop update)
-    // Untuk hasil smooth harus ditaruh di function animate, tapi ini quick fix:
-    camera.position.copy(camTarget);
-    controls.target.copy(target);
-    controls.update();
-}
+// =========================================
+// 4. LOADERS
+// =========================================
+const textureLoader = new THREE.TextureLoader();
+textureLoader.setPath('public/models/'); // Set base path untuk texture
 
-// 6. RESIZE
+const loader = new GLTFLoader();
+loader.setPath('public/models/'); // Set base path untuk model & texture
+
+loader.load('LowPoly Farm V2.gltf', (gltf) => {
+    const model = gltf.scene;
+    model3D = model; // Simpan reference
+    console.log('✅ Model loaded!');
+    console.log('📋 Mesh names:');
+
+    model.traverse((child) => {
+        if (child.isMesh) {
+            console.log(`  - ${child.name}`);
+            
+            // Jangan override material
+            child.castShadow = true;
+            child.receiveShadow = true;
+
+            // --- PLAYER SETUP ---
+            if (child.name === "Plane008" || child.name === "plane.008" || child.name === "Plane.008") {
+                playerCow = child;
+                playerCow.position.set(4, 0, 0); 
+                playerCow.rotation.y = Math.PI;
+            }
+            
+            // --- BUBBLE DETECTION ---
+            // Coba cari bubble berdasarkan nama
+            if (child.name.includes('Bubble')) {
+                bubbleObjects[child.name] = child;
+                console.log(`✅ Bubble found: ${child.name}`);
+            }
+
+            // --- NPC SETUP ---
+        }
+    });
+
+    model.scale.set(0.5, 0.5, 0.5);
+    model.position.y = -2; 
+    scene.add(model);
+
+}, undefined, (err) => console.error(err));
+
+// =========================================
+// 5. BUBBLE CLICK HANDLER
+// =========================================
+window.addEventListener('click', (event) => {
+    // Hanya jika click pada canvas, bukan HTML element
+    if (event.target !== renderer.domElement) return;
+    
+    if (Object.keys(bubbleObjects).length === 0) return; // Tidak ada bubble
+    
+    // Convert mouse position
+    const rect = renderer.domElement.getBoundingClientRect();
+    mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+
+    raycaster.setFromCamera(mouse, camera);
+    
+    // Cek interseksi dengan semua bubble
+    const bubbleArray = Object.values(bubbleObjects);
+    const intersects = raycaster.intersectObjects(bubbleArray);
+    
+    if (intersects.length > 0) {
+        const clickedObject = intersects[0].object;
+        const bubbleName = clickedObject.name;
+        
+        console.log(`🎯 Bubble diklik: ${bubbleName}`);
+        
+        // Navigate berdasarkan nama bubble
+        if (bubbleName.includes('About')) {
+            navigateToPage('beranda');
+        } else if (bubbleName.includes('Consult')) {
+            const overlay = document.getElementById('overlay');
+            const openFormBtn = document.getElementById('openForm');
+            overlay?.classList.add('active');
+            openFormBtn?.click();
+        } else if (bubbleName.includes('Founder')) {
+            navigateToPage('layanan');
+        } else if (bubbleName.includes('Koleksi') || bubbleName.includes('Artikel')) {
+            navigateToPage('artikel');
+        } else if (bubbleName.includes('Game')) {
+            navigateToPage('game');
+        }
+    }
+});
+
+// =========================================
+// 5B. RESIZE
+// =========================================
 window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
-// 7. LOOP
+// =========================================
+// 5C. MOUSE MOVE (HOVER EFFECT)
+// =========================================
+window.addEventListener('mousemove', (event) => {
+    if (event.target !== renderer.domElement) return;
+    if (Object.keys(bubbleObjects).length === 0) return;
+    
+    const rect = renderer.domElement.getBoundingClientRect();
+    mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+
+    raycaster.setFromCamera(mouse, camera);
+    const bubbleArray = Object.values(bubbleObjects);
+    const intersects = raycaster.intersectObjects(bubbleArray);
+    
+    if (intersects.length > 0) {
+        document.body.style.cursor = 'pointer';
+    } else {
+        document.body.style.cursor = 'default';
+    }
+});
+
+// =========================================
+// 6. ANIMATION LOOP (FPS MODE)
+// =========================================
+const clock = new THREE.Clock();
+
 function animate() {
     requestAnimationFrame(animate);
-    if (mixer) mixer.update(clock.getDelta());
-    controls.update();
+    const time = clock.getElapsedTime();
+
+    if (playerCow) {
+        // Target item interaction removed
+        interactMsg.style.display = 'none';
+
+        // --- MODIFIKASI GERAKAN SAPI ---
+        // Tambahkan syarat "&& !isPopupOpen" supaya sapi diam pas baca
+        if (!isPopupOpen) { 
+            // --- A. MOVEMENT (SAMA SEPERTI GAME) ---
+            let isMoving = false;
+            const speed = keys.shift ? 0.15 : 0.08; 
+
+            // Gerak Relatif terhadap Dunia
+            // W = Maju (Ke arah Z negatif)
+            if (keys.w) {
+                playerCow.position.z -= speed;
+                playerCow.rotation.y = Math.PI; // Hadap Depan (Z-)
+                isMoving = true;
+            }
+            if (keys.s) {
+                playerCow.position.z += speed;
+                playerCow.rotation.y = 0; // Hadap Belakang (Z+)
+                isMoving = true;
+            }
+            if (keys.a) {
+                playerCow.position.x -= speed;
+                playerCow.rotation.y = -Math.PI / 2; // Hadap Kiri
+                isMoving = true;
+            }
+            if (keys.d) {
+                playerCow.position.x += speed;
+                playerCow.rotation.y = Math.PI / 2; // Hadap Kanan
+                isMoving = true;
+            }
+
+            // Efek Membal (Head Bobbing)
+            // Di FPS, ini penting biar kerasa lagi jalan
+            let bobbing = 0;
+            if (isMoving) {
+                bobbing = Math.sin(time * 15) * 0.1; // Naik turun dikit
+            }
+            
+            // Update Posisi Fisik Sapi (Biar bayangannya ikut gerak)
+            playerCow.position.y = 1.5 + bobbing; // 1.5 tinggi dasar sapi
+        }
+
+        // --- B. KAMERA LOGIC (FIRST PERSON) ---
+        // 1. Tempel Kamera di Posisi Kepala Sapi
+        // Kita pakai posisi X dan Z sapi, tapi Y nya kita atur manual (eyeHeight)
+        // Ditambah bobbing biar kameranya goyang dikit pas jalan
+        
+        camera.position.x = playerCow.position.x;
+        camera.position.y = playerCow.position.y + 0.5; // Offset dikit dari pusat badan
+        camera.position.z = playerCow.position.z;
+
+        // 2. Kamera Menghadap Ke Mana?
+        // Kita hitung titik di depan sapi berdasarkan rotasinya
+        const angle = playerCow.rotation.y;
+        
+        // Rumus Trigonometri: Cari titik di depan sejauh 'lookAheadDist'
+        const targetX = playerCow.position.x + Math.sin(angle) * lookAheadDist;
+        const targetZ = playerCow.position.z + Math.cos(angle) * lookAheadDist;
+        
+        // Suruh kamera melihat titik imajiner di depan itu
+        camera.lookAt(targetX, camera.position.y, targetZ);
+    }
+
+    // Animasi NPC
+    scene.traverse((obj) => {
+        if (obj.userData.isNPC) {
+            const breath = 1 + Math.sin(time * 2) * 0.05;
+            obj.scale.copy(obj.userData.baseScale).multiplyScalar(breath);
+        }
+    });
+
     renderer.render(scene, camera);
 }
 
